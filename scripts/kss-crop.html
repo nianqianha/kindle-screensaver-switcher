@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="title">Kindle 屏保选图工具</title>
+<!--
+  Kindle 屏保选图工具（2026-11-28 通用化）。
+  来源：由 K-ON 屏保裁剪工具 crop.html 改造——去掉内嵌的 base64 图片，
+  改为从本地选图；比例/输出尺寸从写死 1072x1448 改为机型表驱动，
+  与 kss-devices.ps1 / models.py 同一份事实来源。
+  纯前端单文件，双击即可用，不需要 Python 或联网。
+-->
+<style>
+  body { font-family: "Microsoft YaHei", "Segoe UI", sans-serif; margin: 16px; background:#f5f5f5; color:#222; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .hint { font-size:12px; color:#666; margin-bottom:12px; line-height:1.6; }
+  .bar { margin-bottom:12px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  select, button, input { font-size:14px; padding:5px 8px; }
+  button { cursor:pointer; }
+  .wrap { display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; }
+  .stage { position:relative; background:#333; overflow:hidden; flex:0 0 auto; line-height:0; }
+  .stage img { display:block; user-select:none; -webkit-user-drag:none; }
+  .box { position:absolute; border:2px solid #00e5ff; background:rgba(0,229,255,.12);
+         box-shadow:0 0 0 9999px rgba(0,0,0,.5); cursor:move; }
+  .handle { position:absolute; width:12px; height:12px; background:#00e5ff; border:1px solid #fff; }
+  .nw{left:-7px;top:-7px;cursor:nwse-resize} .ne{right:-7px;top:-7px;cursor:nesw-resize}
+  .sw{left:-7px;bottom:-7px;cursor:nesw-resize} .se{right:-7px;bottom:-7px;cursor:nwse-resize}
+  .panel { flex:0 0 auto; }
+  canvas { border:1px solid #bbb; display:block; background:#fff; }
+  .info { font-size:12px; color:#555; margin-top:6px; line-height:1.7; }
+  code { background:#eee; padding:1px 4px; }
+  .drop { border:2px dashed #bbb; padding:10px 16px; color:#666; font-size:13px; cursor:pointer; }
+  .drop.hover { border-color:#00e5ff; color:#0a6; }
+  .warn { color:#c60; }
+  label { font-size:13px; }
+</style>
+</head>
+<body>
+<h1 data-i18n="title">Kindle 屏保选图工具</h1>
+<div class="hint" data-i18n="hint">选一张本地图片，在左图拖动青色框选取区域（四角可缩放、框内可移动），右侧实时预览灰度屏保效果。比例会自动锁定为所选机型的屏幕比例，导出即为该机型的准确尺寸。</div>
+
+<div class="bar">
+  <label id="langLabel"><span data-i18n="langLabel">语言</span> <select id="lang">
+    <option value="zh-CN">简体中文</option>
+    <option value="en">English</option>
+    <option value="zh-TW">繁體中文</option>
+    <option value="ja">日本語</option>
+    <option value="ko">한국어</option>
+  </select></label>
+  <label><span data-i18n="label.model">机型</span> <select id="model"></select></label>
+  <label title="ColorSoft 等彩屏机型勾选"><input type="checkbox" id="colorOut"> <span data-i18n="colorOpt">保留彩色</span></label>
+  <label title="补偿墨水屏发灰：提饱和 + 4096 色抖动"><input type="checkbox" id="colorBoost"> <span data-i18n="boostOpt">彩屏增艳</span></label>
+  <label title="整张图缩放放进屏幕，四周留白（KOReader 那种）"><input type="checkbox" id="containFit"> <span data-i18n="containOpt">完整包含</span></label>
+  <label class="drop" id="drop" data-i18n="drop">点击选图 / 拖图片到这里</label>
+  <input type="file" id="file" accept="image/*" style="display:none">
+  <button id="reset" data-i18n="reset">重置选区</button>
+  <button id="download" data-i18n="download">导出 PNG</button>
+  <label><span data-i18n="label.idx">编号</span> <input id="idx" type="number" min="0" max="99" value="0" style="width:52px"></label>
+  <label><span data-i18n="label.copies">份数</span> <input id="copies" type="number" min="1" max="20" value="1" style="width:52px"></label>
+  <span id="fname" style="font-size:13px;color:#0a6;"></span>
+</div>
+
+<div class="wrap">
+  <div class="stage" id="stage">
+    <img id="img" alt="请先选择图片">
+    <div class="box" id="box" style="display:none">
+      <div class="handle nw" data-h="nw"></div><div class="handle ne" data-h="ne"></div>
+      <div class="handle sw" data-h="sw"></div><div class="handle se" data-h="se"></div>
+    </div>
+  </div>
+  <div class="panel">
+    <canvas id="prev" width="268" height="362"></canvas>
+    <div class="info" id="info" data-i18n="noImage">请先选择一张图片。</div>
+  </div>
+</div>
+
+<script>
+// 机型尺寸表：与 kss-devices.ps1 / models.py 同源（2026-11-28 核查）。
+// key 为机型代号，label 为显示名，w/h 为竖屏物理分辨率。
+// 系统 blanket 屏保不缩放，输出必须精确匹配。
+const MODELS = [
+  {key:'kt4',       label:'Kindle Basic 4 / KT4 (2022)',        w:1072, h:1448},
+  {key:'k2024',     label:'Kindle 2024 基础款',                  w:1072, h:1448,
+                    labelI18n:{'zh-CN':'Kindle 2024 基础款', en:'Kindle 2024 (base model)', 'zh-TW':'Kindle 2024 基礎款', ja:'Kindle 2024 ベーシック', ko:'Kindle 2024 기본형'}},
+  {key:'pw3',       label:'Paperwhite 3 (2015)',                 w:1072, h:1448},
+  {key:'pw4',       label:'Paperwhite 4 (2018)',                 w:1072, h:1448},
+  {key:'voyage',    label:'Voyage (2014)',                       w:1072, h:1448},
+  {key:'oasis1',    label:'Oasis 1 (2016)',                      w:1072, h:1448},
+  {key:'pw5',       label:'Paperwhite 5 (2021, 6.8")',           w:1236, h:1648},
+  {key:'pw6',       label:'Paperwhite 6 (2024, 7")',             w:1264, h:1680},
+  {key:'oasis2',    label:'Oasis 2/3 (2017/2019)',               w:1264, h:1680},
+  {key:'colorsoft', label:'ColorSoft (2024, 彩色)',              w:1264, h:1680,
+                    labelI18n:{'zh-CN':'ColorSoft (2024, 彩色)', en:'ColorSoft (2024, Color)', 'zh-TW':'ColorSoft (2024, 彩色)', ja:'ColorSoft (2024, カラー)', ko:'ColorSoft (2024, 컬러)'}},
+  {key:'scribe',    label:'Scribe (2022, 10.2")',                w:1860, h:2480},
+  {key:'pw1',       label:'Paperwhite 1/2 (2012/13)',            w:758,  h:1024},
+  {key:'k4',        label:'Kindle 4/5 (2011–2012)',               w:600,  h:800,
+                    labelI18n:{'zh-CN':'Kindle 4/5 (2011–2012)', en:'Kindle 4/5 (2011–2012)', 'zh-TW':'Kindle 4/5 (2011–2012)', ja:'Kindle 4/5 (2011–2012)', ko:'Kindle 4/5 (2011–2012)'}},
+  {key:'ktouch',    label:'Kindle 7/8/10 / Touch (2014–2019)',    w:600,  h:800,
+                    labelI18n:{'zh-CN':'Kindle 7/8/10 / Touch (2014–2019)', en:'Kindle 7/8/10 / Touch (2014–2019)', 'zh-TW':'Kindle 7/8/10 / Touch (2014–2019)', ja:'Kindle 7/8/10 / Touch (2014–2019)', ko:'Kindle 7/8/10 / Touch (2014–2019)'}},
+  {key:'kdx',       label:'Kindle DX/DXG (9.7")',                 w:824,  h:1200}
+];
+
+const img = document.getElementById('img');
+const stage = document.getElementById('stage');
+const box = document.getElementById('box');
+const canvas = document.getElementById('prev');
+const ctx = canvas.getContext('2d');
+const info = document.getElementById('info');
+const modelSel = document.getElementById('model');
+const fileInput = document.getElementById('file');
+const drop = document.getElementById('drop');
+
+let displayScale = 1;
+let sel = {x:0, y:0, w:0, h:0};
+let hasImage = false;
+
+// 多语言：URL ?lang= > localStorage 'kss-crop-lang' > 默认 zh-CN。
+const LANG = {
+  'zh-CN': {
+    title: 'Kindle 屏保选图工具',
+    langLabel: '语言',
+    hint: '选一张本地图片，在左图拖动青色框选取区域（四角可缩放、框内可移动），右侧实时预览灰度屏保效果。比例会自动锁定为所选机型的屏幕比例，导出即为该机型的准确尺寸。',
+    'label.model': '机型',
+    drop: '点击选图 / 拖图片到这里',
+    reset: '重置选区',
+    download: '导出 PNG',
+    'label.idx': '编号',
+    'label.copies': '份数',
+    exporting: '将导出为',
+    'copiesSuffix': '（共 {0} 张）',
+    noImage: '请先选择一张图片。',
+    imgAlt: '请先选择图片',
+    alertNoImage: '请先选择一张图片。',
+    alertNotImage: '请选择图片文件。',
+    hintKssConn: '不确定机型？先在命令行执行 <code>kss conn</code> 读取设备屏幕尺寸，再回来选对应机型。',
+    'selLabel': '选区（原图像素）',
+    'outLabel': '输出',
+    'grayLabel': '8-bit 灰度 PNG',
+    'colorLabel': '24-bit 彩色 PNG',
+    'colorOpt': '保留彩色（彩屏機型）',
+    'containOpt': '完整包含（四周留白）',
+    'containLabel': '整圖縮放、四周留白',
+    'boostOpt': '彩屏增艷',
+    'colorLabel': '24-bit 彩色 PNG',
+    'colorOpt': '保留彩色（彩屏机型）',
+    'containOpt': '完整包含（四周留白）',
+    'containLabel': '整图缩放、四周留白',
+    'boostOpt': '彩屏增艳'
+  },
+  'en': {
+    title: 'Kindle Screensaver Crop Tool',
+    langLabel: 'Language',
+    hint: 'Pick a local image, drag the cyan box on the left to select an area (corners resize, drag inside to move), and preview the grayscale screensaver in real time on the right. Aspect ratio locks to the selected device screen ratio; export is the device’s exact size.',
+    'label.model': 'Device',
+    drop: 'Click to choose image / drag image here',
+    reset: 'Reset Selection',
+    download: 'Export PNG',
+    'label.idx': 'Index',
+    'label.copies': 'Copies',
+    exporting: 'Will export as',
+    'copiesSuffix': '({0} total)',
+    noImage: 'Please select an image first.',
+    imgAlt: 'Please select an image',
+    alertNoImage: 'Please select an image first.',
+    alertNotImage: 'Please select an image file.',
+    hintKssConn: 'Not sure which device? Run <code>kss conn</code> in the command line to read the device screen size, then pick the matching model here.',
+    'selLabel': 'Selection (original image pixels)',
+    'outLabel': 'Output',
+    'grayLabel': '8-bit grayscale PNG',
+    'colorLabel': '24-bit color PNG',
+    'colorOpt': 'Keep color (color-screen models)',
+    'containOpt': 'Fit whole image (letterbox)',
+    'containLabel': 'whole image, letterboxed',
+    'boostOpt': 'Color boost'
+  },
+  'zh-TW': {
+    title: 'Kindle 屏保選圖工具',
+    langLabel: '語言',
+    hint: '選一張本地圖片，在左圖拖動青色框選取區域（四角可縮放、框內可移動），右側即時預覽灰度屏保效果。比例會自動鎖定為所選機型的螢幕比例，匯出即為該機型的準確尺寸。',
+    'label.model': '機型',
+    drop: '點擊選圖 / 將圖片拖到這裡',
+    reset: '重設選區',
+    download: '匯出 PNG',
+    'label.idx': '編號',
+    'label.copies': '份數',
+    exporting: '將匯出為',
+    'copiesSuffix': '（共 {0} 張）',
+    noImage: '請先選擇一張圖片。',
+    imgAlt: '請先選擇圖片',
+    alertNoImage: '請先選擇一張圖片。',
+    alertNotImage: '請選擇圖片檔案。',
+    hintKssConn: '不確定機型？先在命令列執行 <code>kss conn</code> 讀取裝置螢幕尺寸，再回來選對應機型。',
+    'selLabel': '選區（原始圖像素）',
+    'outLabel': '輸出',
+    'grayLabel': '8-bit 灰度 PNG'
+  },
+  'ja': {
+    title: 'Kindle スクリーンセーバー選択・トリミングツール',
+    langLabel: '言語',
+    hint: '画像を選択し、左側の青枠で切り取り範囲をドラッグ（角でサイズ変更、枠内で移動）すると、右側でグレースケールのスクリーンセーバーをリアルタイムプレビューできます。比率は選択機種の画面比率に固定され、書き出しは機種の正確なサイズになります。',
+    'label.model': '機種',
+    drop: '画像を選択 / ここに画像をドラッグ',
+    reset: '選択範囲をリセット',
+    download: 'PNG書き出し',
+    'label.idx': '番号',
+    'label.copies': '部数',
+    exporting: '書き出しファイル',
+    'copiesSuffix': '({0} 枚)',
+    noImage: 'まず画像を選択してください。',
+    imgAlt: '画像を選択してください',
+    alertNoImage: 'まず画像を選択してください。',
+    alertNotImage: '画像ファイルを選択してください。',
+    hintKssConn: '機種が不明な場合は、コマンドラインで <code>kss conn</code> を実行してデバイス画面サイズを確認し、対応する機種を選んでください。',
+    'selLabel': '選択範囲（オリジナル画像ピクセル）',
+    'outLabel': '出力',
+    'grayLabel': '8bit グレースケール PNG',
+    'colorLabel': '24bit カラー PNG',
+    'colorOpt': 'カラーを保持（カラー画面機種）',
+    'containOpt': '全体を含める（余白あり）',
+    'containLabel': '画像全体・余白あり',
+    'boostOpt': 'カラー強調'
+  },
+  'ko': {
+    title: 'Kindle 화면 보호기 이미지 선택/자르기 도구',
+    langLabel: '언어',
+    hint: '로컬 이미지를 선택한 후 왼쪽의 청록색 박스로 영역을 드래그하세요(모서리로 크기 조정, 내부에서 이동). 오른쪽에서 회색조 화면 보호기를 실시간 미리보기할 수 있습니다. 비율은 선택한 기종의 화면 비율에 고정되며, 내보내기는 기종의 정확한 크기로 생성됩니다.',
+    'label.model': '기종',
+    drop: '이미지 선택 / 여기에 이미지 드래그',
+    reset: '선택 영역 초기화',
+    download: 'PNG 내보내기',
+    'label.idx': '번호',
+    'label.copies': '부수',
+    exporting: '내보낼 파일',
+    'copiesSuffix': '({0} 장)',
+    noImage: '이미지를 먼저 선택하세요.',
+    imgAlt: '이미지를 선택하세요',
+    alertNoImage: '이미지를 먼저 선택하세요.',
+    alertNotImage: '이미지 파일을 선택하세요.',
+    hintKssConn: '기종을 잘 모르겠다면 명령줄에서 <code>kss conn</code>를 실행해 기기 화면 크기를 확인한 후 해당 기종을 선택하세요.',
+    'selLabel': '선택 영역(원본 이미지 픽셀)',
+    'outLabel': '출력',
+    'grayLabel': '8bit 회색조 PNG',
+    'colorLabel': '24bit 컬러 PNG',
+    'colorOpt': '컬러 유지 (컬러 화면 기기)',
+    'containOpt': '전체 포함 (여백 있음)',
+    'containLabel': '전체 이미지, 여백 포함',
+    'boostOpt': '컬러 강조'
+  }
+};
+
+let currentLang = 'zh-CN';
+
+function T(key, ...args) {
+  const dict = LANG[currentLang] || LANG['zh-CN'];
+  let s = dict[key] !== undefined ? dict[key] : (LANG['zh-CN'][key] !== undefined ? LANG['zh-CN'][key] : key);
+  args.forEach((a, i) => { s = s.replace(new RegExp('\\{' + i + '\\}', 'g'), String(a)); });
+  return s;
+}
+
+function urlLang() {
+  const q = new URLSearchParams(location.search).get('lang');
+  if (!q) return null;
+  if (LANG[q]) return q;
+  const lower = q.toLowerCase();
+  if (lower === 'zh-cn') return 'zh-CN';
+  if (lower === 'zh-tw') return 'zh-TW';
+  if (LANG[lower]) return lower;
+  return null;
+}
+
+function initLang() {
+  const stored = localStorage.getItem('kss-crop-lang');
+  currentLang = urlLang() || (LANG[stored] ? stored : 'zh-CN');
+}
+
+function applyLang() {
+  document.documentElement.lang = currentLang;
+  document.title = T('title');
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = T(el.dataset.i18n);
+  });
+  const ls = document.getElementById('lang');
+  if (ls) ls.value = currentLang;
+  img.alt = T('imgAlt');
+  const kssHint = document.getElementById('kss-hint');
+  if (kssHint) kssHint.innerHTML = T('hintKssConn');
+  if (hasImage) render();
+  updLabel();
+}
+
+function model() { return MODELS.find(m => m.key === modelSel.value) || MODELS[0]; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+// 机型下拉：机型名/尺寸固定，仅描述词随语言切换翻译。
+function renderModels() {
+  modelSel.innerHTML = '';
+  MODELS.forEach((m, i) => {
+    const o = document.createElement('option');
+    o.value = m.key;
+    const baseLabel = m.labelI18n ? (m.labelI18n[currentLang] || m.label) : m.label;
+    o.textContent = baseLabel + (m.suspect ? ' — ' + T('suspect') : '') + ' — ' + m.w + '×' + m.h;
+    const last = localStorage.getItem('kss-crop-model');
+    if (m.key === (last || 'kt4')) o.selected = true;
+    modelSel.appendChild(o);
+  });
+}
+
+function onModelChange() {
+  const m = model();
+  canvas.width = Math.round(m.w * 268 / m.h);
+  canvas.height = 268;
+  if (hasImage) initBox();
+  updLabel();
+}
+modelSel.addEventListener('change', () => { localStorage.setItem('kss-crop-model', modelSel.value); onModelChange(); });
+
+// 「保留彩色」「完整包含」「彩屏增艳」记住上次选择
+(function () {
+  const items = [
+    ['colorOut', 'kss-crop-color'],
+    ['containFit', 'kss-crop-contain'],
+    ['colorBoost', 'kss-crop-boost'],
+  ];
+  items.forEach(([id, key]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    try { const v = localStorage.getItem(key); if (v != null) el.checked = (v === '1'); } catch (_) {}
+    el.addEventListener('change', () => {
+      try { localStorage.setItem(key, el.checked ? '1' : '0'); } catch (_) {}
+      syncBoost();
+      if (typeof render === 'function') render();
+    });
+  });
+  // 增艳只在彩色模式下有意义：灰度时置灰
+  function syncBoost() {
+    const cb = document.getElementById('colorBoost'), co = document.getElementById('colorOut');
+    if (cb && co) { cb.disabled = !co.checked; if (!co.checked) cb.checked = false; cb.style.opacity = co.checked ? '1' : '.5'; }
+  }
+  syncBoost();
+})();
+
+function initBox() {
+  if (!hasImage) return;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const m = model();
+  const ratio = m.w / m.h;
+  let w = Math.min(W, H * ratio);
+  let h = w / ratio;
+  sel = {x:(W - w) / 2, y:(H - h) / 2, w:w, h:h};
+  box.style.display = 'block';
+  drawBox(); render();
+}
+function drawBox() {
+  box.style.left   = (sel.x * displayScale) + 'px';
+  box.style.top    = (sel.y * displayScale) + 'px';
+  box.style.width  = (sel.w * displayScale) + 'px';
+  box.style.height = (sel.h * displayScale) + 'px';
+}
+
+// 按选区裁剪到目标机型尺寸；默认 8-bit 灰度，勾选「保留彩色」则保留 RGB
+function colorOutOn() { const el = document.getElementById('colorOut'); return !!(el && el.checked); }
+function containOn() { const el = document.getElementById('containFit'); return !!(el && el.checked); }
+function boostOn() { const el = document.getElementById('colorBoost'); return !!(el && el.checked && colorOutOn()); }
+// 彩屏增艳：Bayer 抖动降到 16 级/通道（4096 色，对齐 Kaleido 3 面板），避免面板二次量化起色带
+function bayerQuantize(ctx, w, h) {
+  const img = ctx.getImageData(0, 0, w, h), p = img.data;
+  const B = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]], step = 15;
+  for (let y = 0; y < h; y++) {
+    const row = B[y & 3];
+    for (let x = 0; x < w; x++) {
+      const thr = (row[x & 3] + 0.5) / 16 - 0.5, i = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        let v = p[i + c] / 255 * step + thr;
+        v = v < 0 ? 0 : (v > step ? step : v);
+        // 先取整到 16 级之一，再映射回 0-255（少了这一步等于没量化）
+        p[i + c] = Math.round(Math.round(v) / step * 255);
+      }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+function makeOutput() {
+  const m = model();
+  const tmp = document.createElement('canvas');
+  tmp.width = m.w; tmp.height = m.h;
+  const t = tmp.getContext('2d');
+  t.filter = boostOn() ? 'saturate(135%) contrast(106%)' : 'none';
+  if (containOn()) {
+    // 完整包含（KOReader 式）：整图等比缩放放进屏幕，四周白色补齐，不裁内容
+    t.fillStyle = '#fff';
+    t.fillRect(0, 0, m.w, m.h);
+    t.imageSmoothingEnabled = true;
+    t.imageSmoothingQuality = 'high';
+    const iw = img.naturalWidth, ih = img.naturalHeight;
+    const sc = Math.min(m.w / iw, m.h / ih);
+    const dw = Math.max(1, Math.round(iw * sc)), dh = Math.max(1, Math.round(ih * sc));
+    t.drawImage(img, Math.round((m.w - dw) / 2), Math.round((m.h - dh) / 2), dw, dh);
+  } else {
+    t.drawImage(img, sel.x, sel.y, sel.w, sel.h, 0, 0, m.w, m.h);
+  }
+  t.filter = 'none';
+  if (!colorOutOn()) {
+    const d = t.getImageData(0, 0, m.w, m.h), p = d.data;
+    for (let i = 0; i < p.length; i += 4) {
+      const g = Math.round(0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]);
+      p[i] = p[i + 1] = p[i + 2] = g;
+    }
+    t.putImageData(d, 0, 0);
+  } else if (boostOn()) {
+    // 彩屏增艳：先已用滤镜提饱和/对比，这里再做 4096 色抖动
+    bayerQuantize(t, m.w, m.h);
+  }
+  return tmp;
+}
+function render() {
+  if (!hasImage) return;
+  // 完整包含模式下选区框没有意义：隐藏，避免用户以为还要拖框
+  if (box) box.style.display = containOn() ? 'none' : 'block';
+  const m = model();
+  const tmp = makeOutput();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(tmp, 0, 0, canvas.width, canvas.height);
+  if (containOn()) {
+    // 整图缩放，选区不参与，只报输出尺寸与模式
+    info.innerHTML = T('outLabel') + ': <code>' + m.w + ' × ' + m.h + '</code> ' + T('containLabel');
+    return;
+  }
+  // PW1/2 与 Oasis 2/3 的分辨率已核实，不再提示「存疑」
+  const note = '';
+  info.innerHTML = T('selLabel') + ': x=' + Math.round(sel.x) + ', y=' + Math.round(sel.y) +
+                   ', w=' + Math.round(sel.w) + ', h=' + Math.round(sel.h) + '<br>' +
+                   T('outLabel') + ': <code>' + m.w + ' × ' + m.h + '</code> ' + T(colorOutOn() ? 'colorLabel' : 'grayLabel') + note;
+}
+
+// 选区拖拽（保持机型比例）
+let drag = null;
+function point(e) {
+  const r = stage.getBoundingClientRect();
+  return {x:(e.clientX - r.left) / displayScale, y:(e.clientY - r.top) / displayScale};
+}
+box.addEventListener('mousedown', e => {
+  const h = e.target.dataset.h;
+  drag = {mode: h || 'move', start: point(e), orig: {...sel}};
+  e.preventDefault(); e.stopPropagation();
+});
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  const p = point(e), dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+  const W = img.naturalWidth, H = img.naturalHeight, o = drag.orig;
+  const ratio = model().w / model().h;
+  if (drag.mode === 'move') {
+    sel.x = clamp(o.x + dx, 0, W - o.w);
+    sel.y = clamp(o.y + dy, 0, H - o.h);
+  } else {
+    let nx = o.x, ny = o.y, nw = o.w, nh = o.h;
+    if (drag.mode === 'se' || drag.mode === 'ne') {
+      nw = Math.max(120, o.w + dx); nh = nw / ratio;
+      if (drag.mode === 'ne') ny = o.y + o.h - nh;
+    } else {
+      nw = Math.max(120, o.w - dx); nh = nw / ratio;
+      nx = o.x + o.w - nw;
+      if (drag.mode === 'sw') ny = o.y; else ny = o.y + o.h - nh;
+    }
+    if (nx < 0) { nw += nx; nx = 0; nh = nw / ratio; }
+    if (ny < 0) { nh += ny; ny = 0; nw = nh * ratio; }
+    if (nx + nw > W) { nw = W - nx; nh = nw / ratio; }
+    if (ny + nh > H) { nh = H - ny; nw = nh * ratio; }
+    sel = {x:nx, y:ny, w:nw, h:nh};
+  }
+  drawBox(); render();
+});
+window.addEventListener('mouseup', () => drag = null);
+
+function curIdx() { return parseInt(document.getElementById('idx').value, 10) || 0; }
+function fnameFor(i) { return 'bg_ss' + String(i).padStart(2, '0') + '.png'; }
+function updLabel() {
+  const n = parseInt(document.getElementById('copies').value, 10) || 1;
+  const i = curIdx();
+  const label = n <= 1 ? fnameFor(i) : fnameFor(i) + ' … ' + fnameFor(i + n - 1) + ' ' + T('copiesSuffix', n);
+  document.getElementById('fname').textContent = T('exporting') + ' ' + label;
+}
+document.getElementById('idx').addEventListener('input', updLabel);
+document.getElementById('copies').addEventListener('input', updLabel);
+document.getElementById('reset').addEventListener('click', initBox);
+
+document.getElementById('download').addEventListener('click', () => {
+  if (!hasImage) { alert(T('alertNoImage')); return; }
+  const tmp = makeOutput();
+  const n = parseInt(document.getElementById('copies').value, 10) || 1;
+  const start = curIdx();
+  tmp.toBlob(blob => {
+    const url = URL.createObjectURL(blob);
+    for (let k = 0; k < n; k++) {
+      const a = document.createElement('a');
+      a.download = fnameFor(start + k); a.href = url;
+      setTimeout(() => a.click(), k * 150);
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 3000 + n * 150);
+  }, 'image/png');
+});
+
+function loadFile(file) {
+  if (!file || !file.type.startsWith('image/')) { alert(T('alertNotImage')); return; }
+  const reader = new FileReader();
+  reader.onload = e => load(e.target.result);
+  reader.readAsDataURL(file);
+}
+function load(src) {
+  img.onload = () => {
+    const maxW = 760;
+    displayScale = Math.min(1, maxW / img.naturalWidth);
+    img.style.width = (img.naturalWidth * displayScale) + 'px';
+    img.style.height = (img.naturalHeight * displayScale) + 'px';
+    stage.style.width = img.style.width;
+    stage.style.height = img.style.height;
+    hasImage = true;
+    initBox();
+  };
+  img.src = src;
+}
+drop.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', e => loadFile(e.target.files[0]));
+['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => {
+  e.preventDefault(); drop.classList.add('hover');
+}));
+['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => {
+  e.preventDefault(); drop.classList.remove('hover');
+}));
+drop.addEventListener('drop', e => loadFile(e.dataTransfer.files[0]));
+
+initLang();
+applyLang();
+renderModels();
+// 提示用户如何确认机型，避免以为只有一种机型。
+const hint = document.createElement('div');
+hint.className = 'hint';
+hint.id = 'kss-hint';
+hint.innerHTML = T('hintKssConn');
+modelSel.parentElement.after(hint);
+document.getElementById('lang').addEventListener('change', e => {
+  currentLang = e.target.value;
+  localStorage.setItem('kss-crop-lang', currentLang);
+  applyLang();
+  renderModels();
+});
+onModelChange();
+updLabel();
+</script>
+</body>
+</html>

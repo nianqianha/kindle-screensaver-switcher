@@ -1,0 +1,19 @@
+# 构建产物与缓存（exe 根目录 .gitignore 已排除 *.exe）
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+# UI 改版的隔离设计小样（未定稿，不进正式提交）
+prototype/
+# 历史 GUI 代码（非交付入口，仅本地保留）
+converter.py
+deploy.py
+device.py
+gui.py
+gui.py.bak-tkinter-*
+gui_qt.py
+models.py
+test_device_deploy.py
+set-screensaver.ps1
+build.bat

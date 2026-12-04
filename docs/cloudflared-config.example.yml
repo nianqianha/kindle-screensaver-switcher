@@ -1,0 +1,14 @@
+# Cloudflare Tunnel 配置示例
+# 复制到 %USERPROFILE%\.cloudflared\config.yml 并替换两处尖括号内容。
+#
+# 获取 TunnelID：cloudflared tunnel create kss 的输出
+# 域名：你自己的域名（必须已托管在 Cloudflare）
+
+tunnel: <TunnelID>
+credentials-file: C:\Users\<你的用户名>\.cloudflared\<TunnelID>.json
+
+ingress:
+  - hostname: kss.example.com
+    service: http://127.0.0.1:8787
+  # 其余请求一律 404，避免隧道变成任意本地服务入口
+  - service: http_status:404
